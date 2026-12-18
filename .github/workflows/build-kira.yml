@@ -1,0 +1,79 @@
+name: Kira v2 (iPhone)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Escolher o Xcode mais novo da maquina
+        run: |
+          XC=$(ls -d /Applications/Xcode*.app | grep -v beta | sort -V | tail -1)
+          echo "Usando $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Ajustes LBO (portugues, nome Kira, identificador proprio)
+        working-directory: ClaudeVision/ios
+        run: |
+          perl -pi -e 's/"en-US"/"pt-BR"/g' ClaudeVision/Services/SpeechManager.swift
+          perl -pi -e 's/com\.claudevision\.app/com.lbo.kira/' project.yml
+          perl -pi -e 's/xcodeVersion: "26.0"/xcodeVersion: "16.0"/' project.yml
+          perl -pi -e 's/from: "0\.5\.0"/exactVersion: "0.5.0"/' project.yml
+          grep -n 'exactVersion' project.yml
+          perl -0pi -e 's|(<key>CFBundleDisplayName</key>\s*<string>)VisionClaude(</string>)|${1}Kira${2}|' ClaudeVision/Info.plist
+          grep -n 'pt-BR' ClaudeVision/Services/SpeechManager.swift
+          grep -n 'com.lbo.kira' project.yml
+          grep -n -A1 'CFBundleDisplayName' ClaudeVision/Info.plist
+
+      - name: Instalar XcodeGen e gerar o projeto
+        working-directory: ClaudeVision/ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Compilar sem assinatura
+        working-directory: ClaudeVision/ios
+        run: |
+          set +e
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1
+          STATUS=$?
+          echo "=== versao do SDK da Meta ==="
+          grep -A3 'meta-wearables' ClaudeVision.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved || true
+          echo "=== ERROS ==="
+          grep -E 'error:' build.log | sort -u | head -80
+          echo "=== FIM (status $STATUS) ==="
+          tail -15 build.log
+          test $STATUS -eq 0 || exit 1
+          test -f build/Build/Products/Release-iphoneos/ClaudeVision.app/ClaudeVision
+
+      - name: Empacotar o .ipa
+        working-directory: ClaudeVision/ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          zip -qry ../../Kira.ipa Payload
+          ls -lh ../../Kira.ipa
+
+      - name: Guardar o .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kira-ipa
+          path: Kira.ipa
+
+      - name: Publicar para baixar facil
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kira-v2-${{ github.run_number }}
+          name: Kira v2 build ${{ github.run_number }}
+          files: Kira.ipa
